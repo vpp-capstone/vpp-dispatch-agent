@@ -71,9 +71,21 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def sources(root: Path) -> dict:
+def forecast_kind(row: pd.Series) -> str:
+    """v6 (error-trained, published) or spo (revenue-trained SPO+) SMP forecast."""
+    kind = str(row.get("forecast", "v6"))
+    if kind not in ("v6", "spo"):
+        raise ValueError(f"알 수 없는 SMP 예측 방식: {kind}")
+    return kind
+
+
+def sources(root: Path, forecast: str = "v6") -> dict:
     config = root / "config/distribution_replay.yaml"
     raw = yaml.safe_load(config.read_text(encoding="utf-8"))
+    if forecast == "spo":
+        if not raw.get("forecast_spo"):
+            raise FileNotFoundError("SPO+ 예측 경로(forecast_spo)가 설정에 없습니다.")
+        raw = {**raw, "forecast": raw["forecast_spo"]}
     paths = {
         k: root / raw[k] for k in ("generation", "forecast", "market", "rec", "ess", "economics")
     }
@@ -96,10 +108,11 @@ def sources(root: Path) -> dict:
 def context(root: Path, row: pd.Series) -> dict:
     if row.operation != db.EXEC or row.days != 365:
         raise ValueError("forecast_exec 기준 365일 결과만 연결할 수 있습니다.")
-    paths = sources(root)["dependencies"]
+    kind = forecast_kind(row)
+    paths = (sources(root) if kind == "v6" else sources(root, kind))["dependencies"]
     paths += list((root / "src/vpp").glob("*.py"))
     paths += [Path(__file__)]
-    return {
+    stamp = {
         "schema": 2,
         "candidate": str(row.id),
         "operation": db.EXEC,
@@ -110,6 +123,10 @@ def context(root: Path, row: pd.Series) -> dict:
             str(p.relative_to(root) if p.is_relative_to(root) else p): _sha(p) for p in paths
         },
     }
+    if kind != "v6":
+        # Only non-default runs carry the key, so existing v6 archives keep their identity.
+        stamp["forecast"] = kind
+    return stamp
 
 
 def cache_path(root: Path, stamp: dict) -> Path:
@@ -238,7 +255,8 @@ def execute(inputs, cfg, base, case, battery, days):
 
 def build(root: Path, row: pd.Series) -> tuple[pd.DataFrame, dict]:
     stamp = context(root, row)
-    p = sources(root)
+    kind = forecast_kind(row)
+    p = sources(root) if kind == "v6" else sources(root, kind)
     cfg, base = pe.EconomicsConfig.from_yaml(p["economics"]), EssParams.from_yaml(p["ess"])
     inputs = db.load_inputs(
         None,

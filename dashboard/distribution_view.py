@@ -282,6 +282,8 @@ def render(root: Path):
     except (OSError, ValueError, KeyError) as exc:
         st.error(f"배전망 ESS 저장 결과를 표시할 수 없습니다: {exc}")
         return
+    # The legacy Streamlit view keeps the published v6 runs; SPO+ rows are shown in React.
+    rows = rows[rows.forecast.eq("v6")].reset_index(drop=True)
     with st.container(key="distribution_ess_view"):
         st.markdown("### 배전망 ESS 참여 검토")
         st.caption("2026-11-15 저장 결과 · 제주 시장을 사용한 시연 · 실제 대상 선로의 승인 결과 아님")

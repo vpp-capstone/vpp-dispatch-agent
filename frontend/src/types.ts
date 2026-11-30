@@ -10,6 +10,8 @@ export type Nullable = number | null;
 export interface Candidate {
   id: string;
   label: string;
+  /** SMP forecast used for the saved run: v6 (error-trained) or spo (revenue-trained SPO+). */
+  forecast?: "v6" | "spo";
   line: string;
   capacity: number;
   power: number;
