@@ -2,6 +2,8 @@
 generation: artifacts/2025/evaluation/solar_improved_2025_with_actual.parquet
 # Shared SMP input; point predictions reconciled to the published #27 results.
 forecast: data/processed/forecast/smp_forecast.csv
+# SPO+ (revenue-trained) SMP forecast in the same format, used only by |spo candidates.
+forecast_spo: data/processed/forecast/smp_forecast_spo.csv
 market: data/processed/market/market_hourly.csv
 fcr:
   - data/processed/market/fcr_hourly.csv

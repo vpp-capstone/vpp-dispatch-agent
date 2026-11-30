@@ -15,11 +15,20 @@ import pandas as pd
 RESULTS = "docs/results"
 OPERATING = "distribution_ess_operating_20261115.csv"
 SIZING = "distribution_ess_sizing_20261115.csv"
+# Same sizing grid re-run with the SPO+ (revenue-trained) SMP forecast. Optional file.
+SIZING_SPO = "distribution_ess_sizing_spo_20261130.csv"
 REPORT = "distribution_ess_economics_20261115.md"
 ECONOMICS_SUMMARIES = (
     "docs/results/economics_operating/economics_summary.csv",
     "docs/results/economics_sizing/economics_summary.csv",
+    "docs/results/economics_sizing_spo/economics_summary.csv",
 )
+ECONOMICS_SOURCE = {
+    "economics_operating": OPERATING,
+    "economics_sizing": SIZING,
+    "economics_sizing_spo": SIZING_SPO,
+}
+FORECASTS = {"v6": "오차 기준 예측", "spo": "수익 기준 예측(SPO+)"}
 BATTERIES = {
     "kr_notice_example": "국내 구축비 예시",
     "new_2021_pnnl": "신품 · PNNL 2021",
@@ -41,8 +50,11 @@ def line_label(line: str) -> str:
 
 
 def equipment_label(row: pd.Series) -> str:
-    return (f"{BATTERIES.get(row.battery, row.battery)} · "
-            f"{row.ess_power_mw:g} MW / {row.ess_energy_mwh:g} MWh")
+    label = (f"{BATTERIES.get(row.battery, row.battery)} · "
+             f"{row.ess_power_mw:g} MW / {row.ess_energy_mwh:g} MWh")
+    if row.get("forecast", "v6") == "spo":
+        label += f" · {FORECASTS['spo']}"
+    return label
 
 
 def _tables(section: str) -> list[list[list[str]]]:
@@ -132,7 +144,7 @@ def economics_values(root: Path) -> dict[tuple, dict]:
     values: dict[tuple, dict] = {}
     required = {
         "case", "battery", "operation", "basis", "ess_capacity_payment",
-        "revenue_scenario", "ess_power_mw", "ess_energy_mwh", *ECONOMIC_FIELDS,
+        "revenue_scenario", "ess_power_mw", "ess_energy_mwh", "npv_krw", *ECONOMIC_FIELDS,
     }
     for relative in ECONOMICS_SUMMARIES:
         path = root / relative
@@ -153,12 +165,13 @@ def economics_values(root: Path) -> dict[tuple, dict]:
         selected["line_case"] = selected["case"].str.replace(
             r"_ess[\d.]+MW[\d.]+MWh$", "", regex=True
         )
-        source_file = OPERATING if "economics_operating" in relative else SIZING
+        source_file = ECONOMICS_SOURCE[Path(relative).parent.name]
         for row in selected.itertuples(index=False):
             key = (source_file, row.line_case, row.battery,
                    float(row.ess_power_mw), float(row.ess_energy_mwh))
             record = values.setdefault(key, {})
-            for field in ECONOMIC_FIELDS:
+            fields = (*ECONOMIC_FIELDS, "npv_krw") if source_file == SIZING_SPO else ECONOMIC_FIELDS
+            for field in fields:
                 value = getattr(row, field)
                 if pd.isna(value):
                     continue
@@ -176,7 +189,9 @@ def load_display(root: Path) -> tuple[pd.DataFrame, str]:
     parts = []
     required = {*IDENTITY[:2], "operation", "ess_charge_mwh", "ess_discharge_mwh",
                 "ess_discharge_revenue_krw", "days"}
-    for name in (OPERATING, SIZING):
+    for name in (OPERATING, SIZING, SIZING_SPO):
+        if name == SIZING_SPO and not (base / name).exists():
+            continue
         frame = pd.read_csv(base / name)
         if missing := required - set(frame):
             raise ValueError(f"{name}: 표시할 열이 없습니다: {sorted(missing)}")
@@ -194,24 +209,43 @@ def load_display(root: Path) -> tuple[pd.DataFrame, str]:
         if not frame.days.eq(365).all():
             raise ValueError(f"{name}: 이 화면은 저장된 365일 결과만 표시합니다.")
         frame["source_file"] = name
+        frame["forecast"] = "spo" if name == SIZING_SPO else "v6"
         parts.append(frame)
-    rows = pd.concat(parts, ignore_index=True).drop_duplicates(IDENTITY, keep="last")
+    rows = pd.concat(parts, ignore_index=True).drop_duplicates(
+        [*IDENTITY, "forecast"], keep="last"
+    )
     rows = rows.reset_index(drop=True)
     if rows.empty or not rows.line_case.str.fullmatch(r"(?:cap|dyn)_[\d.]+MW").all():
         raise ValueError("표시할 선로 조건이 없거나 선로 표기가 맞지 않습니다.")
     report = (base / REPORT).read_text(encoding="utf-8") if (base / REPORT).exists() else ""
     points = report_values(report)
     metrics = economics_values(root)
-    rows["id"] = rows.apply(lambda r: f"{r.line_case}|{r.battery}|{r.ess_power_mw:g}:{r.ess_energy_mwh:g}", axis=1)
+    rows["id"] = rows.apply(
+        lambda r: f"{r.line_case}|{r.battery}|{r.ess_power_mw:g}:{r.ess_energy_mwh:g}"
+        + ("|spo" if r.forecast == "spo" else ""),
+        axis=1,
+    )
+    v6 = rows.forecast.eq("v6")
     for field in ("npv_krw", "needed_annual_support_krw", "npv_source"):
-        rows[field] = [points.get(tuple(row), {}).get(field) for row in rows[IDENTITY].itertuples(index=False, name=None)]
-    for field in (*ECONOMIC_FIELDS, "economics_source"):
-        calculated = [metrics.get(tuple(row), {}).get(field)
-                      for row in rows[["source_file", *IDENTITY]].itertuples(index=False, name=None)]
+        # The published report covers only the v6 runs; SPO+ rows use their saved summary.
+        reported = [points.get(tuple(row), {}).get(field)
+                    for row in rows[IDENTITY].itertuples(index=False, name=None)]
+        rows[field] = pd.Series(reported, index=rows.index, dtype=object).where(v6, None)
+    for field in (*ECONOMIC_FIELDS, "npv_krw", "economics_source"):
+        calculated = pd.Series(
+            [metrics.get(tuple(row), {}).get(field)
+             for row in rows[["source_file", *IDENTITY]].itertuples(index=False, name=None)],
+            index=rows.index, dtype=object,
+        )
         if field == "needed_annual_support_krw":
             rows[field] = rows[field].where(rows[field].notna(), calculated)
+        elif field == "npv_krw":
+            rows[field] = rows[field].where(v6, calculated)
         else:
             rows[field] = calculated
+    rows.loc[~v6 & rows.npv_krw.notna(), "npv_source"] = "SPO+ 경제성 요약 (economics_sizing_spo)"
+    rows["npv_krw"] = pd.to_numeric(rows["npv_krw"])
+    rows["needed_annual_support_krw"] = pd.to_numeric(rows["needed_annual_support_krw"])
     rows["equipment"] = rows.apply(equipment_label, axis=1)
     return rows, report
 

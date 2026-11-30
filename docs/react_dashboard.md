@@ -32,6 +32,26 @@ Docker Desktop의 `8000:8000` 링크나 `http://localhost:8000/`로 열어도
 SMP 공유 파일은 `data/processed/forecast/smp_forecast.csv`로 둔다.
 포트폴리오와 배전망 입력에 같은 파일을 사용하며 별도 배전망용 이름으로 복사하지 않는다.
 
+### 수익 기준 예측(SPO+) 후보
+
+설비 후보 표에 `… · 수익 기준 예측(SPO+)` 후보가 함께 보인다. 같은 설비를 SMP 예측만
+SPO+(운영 수익 기준으로 학습한 예측)로 바꿔 돌린 결과다. 두 후보를 함께 선택하면 같은 설비에서
+예측 방식에 따른 20년 NPV 차이를 바로 비교할 수 있다. 예: 고정 2.50 MW, BNEF 2 MW/8 MWh는
+오차 기준 9.0억 → 수익 기준 10.3억.
+
+| 위치 | 내용 |
+|---|---|
+| `data/processed/forecast/smp_forecast_spo.csv` | SPO+ 예측. v6 와 같은 형식이고 `smp_hat`만 다르다 (Drive 공유) |
+| `docs/results/distribution_ess_sizing_spo_20261130.csv` | 용량 비교 격자를 SPO+ 예측으로 다시 돌린 연간 결과 |
+| `docs/results/economics_sizing_spo/` | 위 결과의 경제성 요약·현금흐름 |
+| `data/processed/distribution_replay/` | `…|spo` 후보의 시간별 결과 (manifest에 `"forecast": "spo"`) |
+
+후보 ID는 기존 ID 뒤에 `|spo`가 붙는다. 시간별 결과를 새로 만들 때:
+
+```bash
+python -m dashboard.distribution_replay --candidate "cap_2.50MW|new_2025_bnef|2:8|spo"
+```
+
 Git에 없는 데이터·결과 CSV·Parquet은 팀 Drive에서 별도로 받아야 한다. 저장소를 복제하는
 것만으로 공유 데이터가 다운로드되지는 않는다. 원본 예측만 있고 시간별 결과가 없으면
 운영 재생이 활성화되지 않으므로 시연용 **저장 결과도** 함께 전달한다.

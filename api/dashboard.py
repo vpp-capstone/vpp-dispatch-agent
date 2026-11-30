@@ -16,7 +16,7 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
-from dashboard.distribution_display import load_display
+from dashboard.distribution_display import FORECASTS, load_display
 from dashboard.distribution_operation import revenue_breakdown
 from dashboard.operator_simulation import replay_payload
 from dashboard.overview_data import load_experiment
@@ -51,7 +51,12 @@ def economics_result(
     if matched.empty:
         raise LookupError("경제성 후보를 찾을 수 없습니다.")
     candidate = matched.iloc[0]
-    folder = "economics_operating" if "operating" in candidate.source_file else "economics_sizing"
+    if candidate.get("forecast", "v6") == "spo":
+        folder = "economics_sizing_spo"
+    elif "operating" in candidate.source_file:
+        folder = "economics_operating"
+    else:
+        folder = "economics_sizing"
     summary_path = within(root, root / "docs/results" / folder / "economics_summary.csv")
     cashflow_path = within(root, root / "docs/results" / folder / "economics_cashflow.csv")
     if not summary_path.exists() or not cashflow_path.exists():
@@ -125,6 +130,7 @@ def load_archive(root: Path, row: pd.Series) -> tuple[pd.DataFrame, dict, str]:
         or meta.get("operation") != "forecast_exec"
         or meta.get("basis") != "standard"
         or meta.get("ess_capacity_payment") is not False
+        or meta.get("forecast", "v6") != row.get("forecast", "v6")
     ):
         raise ValueError("시간별 결과의 실행·정산 기준이 맞지 않습니다.")
     if number(meta.get("capacity_mwh")) != float(row.ess_energy_mwh):
@@ -258,7 +264,10 @@ def distribution_snapshot(root: Path, candidate: str, selected: date) -> dict:
             "power": float(row.ess_power_mw),
             "basis": str(row.line_case),
         },
-        "basis": "저장된 실행 백테스트 · forecast_exec / standard · 실제 정산 아님",
+        "basis": (
+            "저장된 실행 백테스트 · forecast_exec / standard · "
+            f"SMP {FORECASTS.get(row.get('forecast', 'v6'), '오차 기준 예측')} · 실제 정산 아님"
+        ),
         "incomeLabel": "VPP 귀속 수입",
         "incomeNote": (
             "투자·유지·교체비 차감 전. 편차 정산은 에너지 수입에 포함되어 다시 차감하지 않습니다."
@@ -282,6 +291,7 @@ def distribution_snapshot(root: Path, candidate: str, selected: date) -> dict:
             "snapshot": archive_id,
             "operation": "forecast_exec",
             "basis": "standard",
+            "forecast": row.get("forecast", "v6"),
             "outputHash": meta["sha256"],
             "report": str(row.source_file),
         },
@@ -587,6 +597,7 @@ def catalog():
                 {
                     "id": r.id,
                     "label": r.equipment,
+                    "forecast": r.get("forecast", "v6"),
                     "line": r.line_case,
                     "capacity": float(r.ess_energy_mwh),
                     "power": float(r.ess_power_mw),

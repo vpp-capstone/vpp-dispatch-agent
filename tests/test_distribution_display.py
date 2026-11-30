@@ -9,6 +9,7 @@ from dashboard.distribution_display import (
     OPERATING,
     RESULTS,
     SIZING,
+    SIZING_SPO,
     load_display,
     selected_id,
     visible_candidates,
@@ -20,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_reported_values_and_unreported_combinations():
     rows, _ = load_display(ROOT)
-    assert len(rows) == 135
+    assert len(rows) == 135 + 72  # published v6 runs + the same sizing grid with SPO+
     assert rows.id.is_unique
     assert rows.operation.eq("forecast_exec").all()
     indexed = rows.set_index("id")
@@ -46,7 +47,9 @@ def test_reported_values_and_unreported_combinations():
 
 def test_operating_money_and_energy_are_copied_without_rescaling():
     rows, _ = load_display(ROOT)
-    sources = {name: pd.read_csv(ROOT / RESULTS / name) for name in (OPERATING, SIZING)}
+    sources = {
+        name: pd.read_csv(ROOT / RESULTS / name) for name in (OPERATING, SIZING, SIZING_SPO)
+    }
     for row in rows.itertuples():
         source = sources[row.source_file]
         stored = source[(source["case"] == row.case) & (source.battery == row.battery)
@@ -54,6 +57,20 @@ def test_operating_money_and_energy_are_copied_without_rescaling():
         for column in ("ess_charge_mwh", "ess_discharge_mwh", "ess_discharge_revenue_krw",
                        "market_revenue_krw", "solar_direct_revenue_krw", "days"):
             assert getattr(row, column) == stored[column]
+
+
+def test_spo_rows_are_separate_candidates_with_their_own_economics():
+    rows, _ = load_display(ROOT)
+    indexed = rows.set_index("id")
+    v6 = indexed.loc["cap_2.50MW|new_2025_bnef|2:8"]
+    spo = indexed.loc["cap_2.50MW|new_2025_bnef|2:8|spo"]
+    assert v6.forecast == "v6" and spo.forecast == "spo"
+    assert v6.npv_krw == 9.0e8  # published report value is untouched
+    assert spo.npv_source.startswith("SPO+")
+    assert spo.npv_krw == pytest.approx(10.30e8, abs=0.01e8)
+    assert "수익 기준 예측" in spo.equipment and "수익 기준 예측" not in v6.equipment
+    # Same identity, different forecast: the v6 report must not leak into SPO+ rows.
+    assert rows[rows.forecast.eq("spo")].npv_source.str.startswith("SPO+").all()
 
 
 def test_missing_report_keeps_operating_rows_without_inventing_economics(tmp_path):
