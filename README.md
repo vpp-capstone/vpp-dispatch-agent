@@ -1,268 +1,321 @@
-# 제주 VPP 예측 기반 배전망 ESS 운영·사업성 분석
+# 제주 배전망 ESS 사업 참여 판단 및 운영 최적화 시스템
 
-제주 VPP 중개사업자 입장에서, 입찰 마감인 **D-1 11시**에 알 수 있는 기상예보·시장자료만으로
-**다음 48시간의 태양광·풍력 발전량과 제주 하루전 SMP를 1시간 단위로 예측**하고,
-그 예측으로 ESS 충·방전 계획을 세운 뒤 실측으로 결과를 평가한다. 배전망 선로 조건과
-설비 비용을 결합해 사업 참여 여부, 적정 ESS 후보와 20년 경제성도 함께 검토한다.
+제주 VPP 사업자가 **배전망 ESS 사업에 참여해도 되는지**, 참여한다면 **어떤 ESS를 선택하고 어떻게 운영해야 하는지**를 예측·최적화·모의 정산·20년 경제성 분석으로 지원합니다.
 
-- 발전량: 한수원 태양광 18개소 + 풍력 3개 단지(성산·한경·상명)의 가상 포트폴리오. 제주 전체가 아니다.
-- 현재 단계: 발전량·SMP 예측을 ESS 운영계획과 실행·정산에 연결하고, 배전망 선로·ESS 후보별
-  20년 사업성을 비교한다. React 대시보드에서는 저장·검산된 결과만 조회하며 새 예측이나
-  설비 제어를 실행하지 않는다.
-- 초기 기획의 **24시간 수요예측**(`data.py`, `forecast.py`)은 자리만 있고 구현되지 않았다. 유지 여부는 팀 합의 필요.
+[프로젝트 Wiki](http://cscp2.sogang.ac.kr/CSE4187/index.php/A%2B) · [시연 영상](https://youtu.be/_TXig1eXjeM) · [대시보드 실행 안내](docs/react_dashboard.md) · [기술 문서](#상세-문서)
 
-## 모듈 현황
+> 모든 수치는 공개자료와 프로젝트 가정에 따른 모의 결과입니다. 실제 정산금이나 수익을 보장하지 않습니다.
 
-| 모듈                   | 파일                                                                                   | 상태                                                                          | 문서                                                                                              |
-| ---------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| 시장·수요 수집         | `vpp.market`                                                                           | 구현 (PR #1)                                                                  | [data_contract.md](docs/data_contract.md)                                                         |
-| 재생에너지 Target 정제 | `renewable_targets.py`, `build_renewable_history.py`                                   | 구현 (PR #2)                                                                  | [renewable_history.md](docs/renewable_history.md)                                                 |
-| ESS 운영계획 v0        | `optimization.py`, `forecast_backtest.py`, `operating_plan.py`, `validation.py`       | 구현. 예측 기반 롤링 계획·완전예측 비교·SOC 이월·실행 운전 연결               | [formulation.md](docs/formulation.md)                                                             |
-| 발전량 예측 48h        | `generation_forecast/`                                                                 | 구현. 2023 학습·2024 결합 학습·2025 최종 테스트, LightGBM 및 앙상블 지원      | [설계](<docs/generation_forecast_design(11-03).md>) · [결과](docs/generation_forecast_results.md) |
-| SMP 예측 48h           | `smp_forecast.py`                                                                      | 구현 (PR #5)                                                                  | [smp_forecast.md](docs/smp_forecast.md)                                                           |
-| 수요예측 24h           | `data.py`, `forecast.py`                                                               | 미구현 (`NotImplementedError` 자리만)                                         | —                                                                                                 |
-| 실행·정산              | `execution.py`, `execution_rolling.py`, `settlement.py`                                | 구현. 판매계획 고정 실행 운전과 실험 가정 기반 편차 정산                     | [실행·정산](docs/execution_settlement.md) · [대시보드](docs/operator_dashboard.md)                 |
-| 배전망 ESS 사업성      | `distribution_backtest.py`, `project_economics.py`, `distribution_replay.py`           | 구현. 선로·설비 후보별 운영 결과, 20년 현금흐름, 참여 판단                    | [project_economics.md](docs/project_economics.md)                                                 |
-| 파이프라인·API·화면    | `operator_pipeline.py`, `dashboard/app.py`, `api/main.py`, `api/dashboard.py`, `frontend/` | Streamlit 자동 계산 화면과 React·FastAPI 저장 결과 조회 화면 구현           | [운영 대시보드](docs/operator_dashboard.md) · [React 대시보드](docs/react_dashboard.md)            |
-| 공통 타입              | `schemas.py`                                                                           | 초안. 최적화·평가 타입은 `status`, `reason`만 있는 빈 틀                      | —                                                                                                 |
+---
 
-- 공통 타입·함수 인자·데이터 형식은 바꾸기 전에 쓰는 사람과 합의.
-- 파일이 커지면 패키지로 쪼개도 됨. import하는 쪽도 같이 고칠 것.
+## 프로젝트가 답하는 질문
 
-## 흐름
+1. 정부지원을 고려했을 때 이 배전망 ESS 사업에 참여해도 되는가?
+2. 참여한다면 어떤 ESS를 선택하고 어떻게 운영해야 손실을 줄일 수 있는가?
+
+JEJU FLOW는 제주 태양광 발전량과 하루전 SMP를 향후 48시간 예측하고, 선로·ESS 제약을 반영해 판매·충방전 계획을 세웁니다. 이후 2025년 실측자료로 실행과 정산을 모의하고, 그 결과를 20년 현금흐름으로 확장해 설비별 참여 타당성을 비교합니다.
+
+## 핵심 결과
+
+| 구분 | 결과 |
+| --- | ---: |
+| 수익 기준 SMP 예측(SPO+) | 대표 조건 20년 NPV <strong>9.01억 → 10.30억 원</strong> |
+| 2025년 모의 운영 | 예측오차로 감소한 수입의 <strong>83.3%</strong>를 ESS 실행 조정으로 회복 |
+| 2025년 실행 VPP 귀속 수입 | 약 <strong>1억 9,607만 원</strong> |
+
+대표 조건은 신품 BNEF 2025 가격 가정, ESS 2MW/8MWh, 08~18시 판매 상한 2.5MW입니다. 운영 수입과 경제성은 배터리 가격·선로 조건·정산 가정에 따라 달라집니다.
+
+## 사용 흐름
 
 ```text
-vpp.market ──► data/processed/market/ ──► vpp.smp_forecast ──► SMP 예측 48h ─┐
-                                                                             ├─► ESS 계획 ─► 실행 운전·가정 정산
-data/raw/generation/ ─► vpp.generation_forecast ─► 발전량 예측 48h ───────────┘                 ▲
-         └──────────────── 실측 발전량·SMP (비교·평가용) ──────────────────────────────────────┘
+설비·사업성 검토
+        ↓
+ESS 후보 비교·선택
+        ↓
+48시간 예측과 앞 24시간 운영계획 확인
+        ↓
+실측 기반 실행 현황·기간 재생
+        ↓
+예상·고정계획 사후·실행 수입 비교
+        ↓
+20년 경제성 분석 PDF 다운로드
 ```
 
-1. 시장 수집 → SMP 예측, 발전량 원본 + GFS → 발전량 예측 (각자 독립 실행)
-2. 같은 계획일 D의 두 예측 48시간을 ESS에 넣어 앞 24시간 계획 확정, SOC 이월
-3. 같은 기간 실측 기반 완전예측 계획과 비교
-4. 확정 판매계획을 실측에 적용해 ESS 실행 운전·편차 정산·실현 수익 계산
-5. 2025년 모의 실행·정산 결과를 기준으로 설비 후보별 20년 현금흐름과 참여 조건 계산
+- 같은 선로에서 배터리 종류와 ESS 용량별 연간 수입·NPV·IRR·회수기간을 비교합니다.
+- 선택한 설비의 판매·충전·방전 계획과 SOC를 시간별로 확인합니다.
+- 1일·7일·3개월·1년 단위로 실행 공급량, 충·방전량과 누적 수입을 재생합니다.
+- 예측오차의 영향과 ESS 실행 조정으로 회복한 수입을 분리해 보여줍니다.
+- 선택 설비의 분석 기준, 핵심 지표, 용량정산금 시나리오와 20년 현금흐름을 PDF로 제공합니다.
 
-## 데이터 준비 (설치 전에)
+## 시스템 아키텍처
 
-Git에는 `data/reference/`, `data/sample/`과 근거 보존용 열화·용량정산 자료 일부만 들어 있다.
-발전량·기상·시장 원본과 예측 산출물은 팀 Drive에서 받아
-아래 위치에 **파일명 그대로** 둔다. 전부 `.gitignore` 대상이라 커밋되지 않는다.
+```mermaid
+flowchart LR
+    subgraph DATA[데이터·조건]
+        A[태양광·풍력 발전량]
+        B[NOAA GFS 기상예보]
+        C[제주 SMP·시장자료]
+        D[선로·ESS·경제성 조건]
+    end
 
-**1. 발전량 원본 CSV 4개 → `data/raw/generation/`** (ESS 백테스트·발전량 예측 공용, 필수)
+    subgraph ENGINE[Python 분석 엔진]
+        E[발전량 48시간 예측]
+        F[SMP 48시간 예측<br/>LightGBM·SPO+]
+        G[48시간 Rolling MILP<br/>앞 24시간 확정]
+        H[실측 기반 실행·모의 정산]
+        I[2025년 연간 백테스트]
+        J[20년 경제성 분석]
+    end
 
-```text
-제주#1_기상정보 융합 태양광 발전 시계열 데이터.csv
-한국남부발전(주)_성산풍력발전실적_20260331.csv
-한국남부발전(주)_한경풍력발전실적_20260331.csv
-한국중부발전(주)_(AI 친화 데이터)풍력 발전 실적(상명풍력)_20260330.csv
+    subgraph STORE[검산·저장]
+        K[CSV·Parquet<br/>재생 아카이브·경제성 결과]
+    end
+
+    subgraph SERVICE[사용자 화면]
+        L[FastAPI 조회 API]
+        M[React·TypeScript<br/>JEJU FLOW]
+        N[상세 경제성 PDF]
+    end
+
+    A --> E
+    B --> E
+    B --> F
+    C --> F
+    D --> G
+    E --> G
+    F --> G
+    G --> H
+    C --> H
+    H --> I
+    I --> J
+    D --> J
+    J --> K
+    I --> K
+    K --> L
+    L --> M
+    L --> N
 ```
 
-- ESS 백테스트(`vpp.backtest`)와 발전량 예측 모두 이 폴더가 기본값이다.
-- 발전량 예측은 파일명에 `태양광`·`성산풍력`·`한경풍력`·`상명풍력`이 하나씩 들어 있으면 찾는다.
-  macOS에서 받은 한글 파일명은 자모가 분리(NFD)되어 못 찾을 수 있다. 그때는 파일명을 다시 입력해 저장한다.
+### 분석 경로와 조회 경로의 분리
 
-**2. 예측 결과 (ESS에 예측을 연결할 때)**
+- **분석 경로:** Python 파이프라인이 예측 → Rolling MILP → 실행·정산 → 경제성 분석을 수행하고 결과를 검산·저장합니다.
+- **조회 경로:** FastAPI가 저장 결과를 읽어 React 화면에 전달합니다.
+- 대시보드는 요청 시 모델 학습이나 최적화를 다시 실행하지 않으며 실제 설비를 제어하지 않습니다.
+- `data/`, `artifacts/`, `config/`, `docs/results/`는 Docker 컨테이너에 읽기 전용으로 연결됩니다.
 
-| 받는 곳     | 파일 | 넣는 위치 |
-| ----------- | ---- | --------- |
-| 발전량 담당 | 2024 검증용 실측 포함 파일 `solar_improved_2024_validation_with_actual.parquet`, `wind_improved_2024_validation_with_actual.parquet` | `artifacts/2024_validation/` |
-| 발전량 담당 | 2025 운영용 예측 파일 `solar_improved_predictions.parquet`, `wind_improved_predictions.parquet` | `artifacts/2025/operational/` |
-| 발전량 담당 | 2025 평가용 실측 포함 파일 `solar_improved_2025_with_actual.parquet`, `wind_improved_2025_with_actual.parquet` | `artifacts/2025/evaluation/` |
-| 발전량 담당 | `*_lightgbm.joblib`, `*_ensemble.joblib` 등 학습 모델 | `artifacts/models/` |
-| 발전량 담당 | `generation_model_metrics.csv`, `generation_ensemble_metrics.csv` 등 지표·요약 | `data/processed/generation_forecast/` |
-| SMP 담당    | `smp_forecast.csv` (`smp_metrics.csv`) | `data/processed/forecast/` |
+## 핵심 기술
 
-배전망 시연도 같은 `data/processed/forecast/smp_forecast.csv`를 사용한다.
-별도 이름의 SMP 입력 파일은 필요하지 않다. 현재 연결한 공유 파일의 확인 기록은
-[운영 대시보드 안내](docs/operator_dashboard.md)에 적었다.
+### 1. 발전량 48시간 예측
 
-발전량 예측 산출물과 모델은 Git에서 제외되므로 Drive로 공유한다. 2025 `operational/` 파일은 실측값 없이 운영계획 입력에 사용하고,
-`evaluation/` 파일은 동일한 고정 예측값에 실측 발전량을 붙여 사후 평가에만 사용한다.
+- 태양광 18개소와 풍력 3개 단지(성산·한경·상명)의 예측 모델을 각각 개발했습니다.
+- 발전소 소재지를 행정구역 단위로 확인하고 가까운 NOAA GFS 예보 격자와 연결했습니다.
+- 제주 기상예보는 발전소용 5개 격자와 SMP 예측용 남중부 격자 1개를 포함해 총 6개 격자를 수집합니다.
+- 태양광에는 일사량·운량·기온·시간·계절 정보를, 풍력에는 80m 풍속·풍향과 시간·계절 정보를 사용합니다.
+- 발전량을 설비이용률로 변환해 LightGBM과 OOF 앙상블을 학습한 뒤 설비용량에 맞는 발전량으로 복원합니다.
+- 2023~2024년 자료로 모델을 개발하고, 모델 선택에 사용하지 않은 2025년 자료로 최종 평가했습니다.
+- 풍력 모델도 개발·검증했지만, ESS 운영은 정부지원사업의 접속 대기 태양광 5.7MW 연계 조건에 맞춰 태양광만 적용했습니다.
 
-**3. 해당 모듈을 직접 돌릴 때만**
+### 2. 수익 기준 SMP 예측(SPO+)
 
-- 발전량 예측 학습: 과거 GFS → `data/raw/gfs_history_core/daily/year=YYYY/month=MM/gfs_YYYYMMDD.parquet`.
-  Drive에서 받거나 `python -m scripts.weather.collect_gfs_history`로 수집.
-- SMP 예측: 시장 정리본 `market_hourly.csv`, `smp_forecast_hourly.csv` → `data/processed/market/`.
-- 시장 수집: 원본은 `data/raw/market/` 아래. 하위 폴더·출처는 [data_contract.md](docs/data_contract.md) 2번 표.
-  OpenAPI는 `.env`의 `DATA_GO_KR_API_KEY` 필요.
+- 일반적인 가격 예측은 평균 오차를 줄이지만, ESS 수익에는 낮과 저녁의 가격 차를 보존하는 것이 중요합니다.
+- 같은 LightGBM과 입력 특징을 사용하되, ESS 운영에서 발생하는 의사결정 손실을 학습에 반영하는 SPO+를 적용했습니다.
+- 기존 MAE 기준 모델은 2025년 MAE 12.0원/kWh, SPO+ 모델은 12.3원/kWh로 오차가 조금 커졌습니다.
+- 그러나 대표 조건의 20년 NPV는 9.01억 원에서 10.30억 원으로 약 1.3억 원 개선되었습니다.
+- 즉, 가장 작은 예측오차가 아니라 실제 운영수익과 장기 사업성을 높이는 예측을 선택했습니다.
 
-## 설치·실행
+### 3. 48시간 Rolling MILP 운영계획
 
-React 운영 화면은 [React 대시보드 실행 안내](docs/react_dashboard.md)를 참고하세요.
-운영 현황·운영계획·실적·정산을 같은 결과 묶음으로 연결하며 설비 재점검은 별도 화면으로 제공합니다.
+- 매일 향후 48시간을 최적화하고 실제 계획에는 앞 24시간만 확정합니다.
+- 판매 수입에서 ESS 처리량 기반 열화비를 뺀 값을 최대화합니다.
+- ESS 출력·저장용량·효율·SOC 범위, 선로 판매 상한과 발전량을 함께 제약으로 반영합니다.
+- 실행 종료 SOC를 다음 날 초기 SOC로 이월해 날짜 간 운영을 연속적으로 연결합니다.
 
-Docker Desktop을 실행하고 공유받은 `data/`, `artifacts/`, `docs/results/`를 프로젝트의
-같은 위치에 두면 Python·Node 설치나 개인별 경로 수정 없이 실행할 수 있습니다.
+### 4. 실행·모의 정산
+
+- 전날 확정한 판매계획은 유지하고, 당일 실측 발전량에 맞춰 ESS 충·방전을 물리적으로 가능한 범위에서 재조정합니다.
+- 전력수지, 출력 한도, SOC 범위·이월과 수입 구성을 매 실행마다 검산합니다.
+- 수입을 다음 세 단계로 구분해 차이가 발생한 원인을 설명합니다.
+
+| 수입 | 의미 |
+| --- | --- |
+| 예상 계획 수입 | 예측 발전량·예측 SMP로 계획할 때 예상한 수입 |
+| 고정계획 사후 수입 | 계획을 바꾸지 않고 실측 발전량·실제 SMP를 적용한 수입 |
+| 실행 수입 | 실측에 맞게 ESS 운전을 조정한 뒤 편차 정산까지 반영한 수입 |
+
+`예상 계획 → 고정계획 사후`의 차이는 발전량·가격 예측오차의 영향이고, `고정계획 사후 → 실행`의 차이는 ESS 실행 조정 효과입니다.
+
+### 5. 20년 경제성 및 참여 판단
+
+- 2025년 모의 운영 수입을 기준연도 수입으로 사용합니다.
+- 구축비, 정부지원율, 운영·유지비, 배터리 교체비, 비용 상승률과 할인율을 반영합니다.
+- NPV, IRR, 단순·할인 회수기간, 손익분기 조건과 필요한 연간 추가 보상액을 계산합니다.
+- ESS 용량정산금은 기준 참여 판단에서 제외하고, 제도상 인정될 경우의 별도 시나리오로 제공합니다.
+- 결과는 `참여 검토` 또는 `경제성 재검토`로 제시하며, 손실 조건에는 필요한 보상 수준도 함께 보여줍니다.
+
+## 대표 결과
+
+### SPO+ 적용 전후 비교
+
+동일한 설비·발전량 예측·정산 조건에서 SMP 예측 방식만 변경했습니다.
+
+| 지표 | MAE 기준 학습 | SPO+ 수익 기준 학습 |
+| --- | ---: | ---: |
+| SMP MAE | 12.0원/kWh | 12.3원/kWh |
+| 저녁–낮 가격 차 예측 | 5.5원/kWh | 12.4원/kWh |
+| 2025년 연간 VPP 수입 | 1.84억 원 | 1.96억 원 |
+| 20년 NPV | 9.01억 원 | <strong>10.30억 원</strong> |
+| IRR / 할인 회수기간 | 24.9% / 4.7년 | <strong>27.1% / 4.3년</strong> |
+
+실제 2025년 저녁–낮 가격 차는 평균 13.2원/kWh이며, SPO+는 이를 12.4원/kWh로 예측했습니다.
+
+### 2025년 실행 조정 효과
+
+SPO+ 대표 후보의 2025년 365일·8,760시간 결과입니다.
+
+| 항목 | 결과 |
+| --- | ---: |
+| 예상 계획 수입 | 21,286.2만 원 |
+| 발전량·가격 예측오차 영향 | −10,051.4만 원 |
+| ESS 실행 조정 효과 | +8,372.3만 원 |
+| 최종 실행 VPP 귀속 수입 | <strong>19,607.1만 원</strong> |
+| 예측오차 손실 회복률 | <strong>83.3%</strong> |
+| 충전 / 방전 | 1,080.7MWh / 975.2MWh |
+
+### 같은 설비, 다른 구축비 가정
+
+SPO+ 운영, ESS 2MW/8MWh, 판매 상한 2.5MW의 동일 조건입니다.
+
+| 항목 | 국내 구축비 예시 | BNEF 2025 신품 가격 가정 |
+| --- | ---: | ---: |
+| 연간 VPP 귀속 수입 | 약 1.87억 원 | 약 1.96억 원 |
+| 20년 NPV | <strong>−0.37억 원</strong> | <strong>+10.30억 원</strong> |
+| 할인 투자비 회수 | 20년 내 불가 | 약 4.3년 |
+| 필요한 연간 추가 보상 | 약 345.4만 원 | 필요 없음 |
+| 판단 | 경제성 재검토 | 참여 검토 |
+
+같은 출력과 저장용량이라도 배터리 구축비 가정에 따라 참여 판단이 달라집니다.
+
+## 대시보드
+
+JEJU FLOW는 다음 네 단계로 저장·검산된 결과를 보여줍니다.
+
+1. **설비 검토:** 선로와 ESS 후보별 연간 수입, NPV, IRR, 회수기간 비교
+2. **운영계획:** 발전량·SMP 예측과 판매·충전·방전·SOC 계획 확인
+3. **운영 현황:** 계획과 실행 결과를 시간별 또는 기간별로 재생
+4. **실적·정산:** 예상·고정계획 사후·실행 수입과 구성 항목 비교
+
+FastAPI 조회 API는 다음 결과를 제공합니다.
+
+| 엔드포인트 | 기능 |
+| --- | --- |
+| `GET /api/v1/dashboard/catalog` | 설비 후보와 경제성 지표 목록 |
+| `GET /api/v1/dashboard/snapshot` | 선택 설비·날짜의 24시간 계획·실행·정산 결과 |
+| `GET /api/v1/dashboard/period` | 지정 기간의 일별 운영·누적 수입 결과 |
+| `GET /api/v1/dashboard/economics.pdf` | 선택 설비의 상세 경제성 PDF |
+
+## 빠른 실행
+
+### Docker Compose
+
+Docker Desktop을 실행하고 공유받은 `data/`, `artifacts/`, `docs/results/`를 저장소의 같은 위치에 둡니다.
+
+```bash
+docker compose up --build
+```
+
+접속 주소: <http://localhost:8000/dashboard/>
+
+이후 코드 변경 없이 다시 실행할 때는 다음 명령으로 충분합니다.
 
 ```bash
 docker compose up
 ```
 
-접속: **http://localhost:8000/dashboard/**. 첫 실행은 이미지 다운로드·빌드가 필요합니다.
-기존 결과는 읽기 전용으로 연결합니다. 설비 비교 화면에서 NPV·IRR·회수기간을 비교하고,
-선택한 후보의 20년 현금흐름과 ESS 용량정산금 인정 여부 비교를 한글 PDF로 내려받을 수 있습니다.
-코드 수정 후에는 `docker compose up --build`를 사용합니다.
-공유할 파일 목록과 종료 방법은 [Docker 실행 안내](docs/react_dashboard.md#docker로-실행)를 참고하세요.
+종료는 실행한 터미널에서 `Ctrl+C`를 누릅니다. 필요한 파일과 문제 해결 방법은 [React 대시보드 실행 안내](docs/react_dashboard.md)를 참고하세요.
 
-운영자 화면과 로컬 모델 자동 실행은 [운영 대시보드 안내](docs/operator_dashboard.md)를 참고하세요.
-`dashboard/app.py`는 코드·입력 변경을 확인해 예측 → MILP → 검산 → 화면 갱신을 연결합니다.
-원본이 없으면 실행 상태에 누락 자료를 표시하며, 기존 예측 결과와 새 모델 결과를 구분합니다.
+### 로컬 개발 환경
 
-Python 3.11 이상.
+Python 3.11 이상이 필요합니다.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python -m venv .venv
+```
+
+Windows PowerShell:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
+pytest
+python -m uvicorn api.main:app --reload
 ```
 
-```bash
-python -m streamlit run dashboard/app.py       # 화면 http://localhost:8501 (샘플 그래프)
-python -m uvicorn api.main:app --reload        # API 문서 http://localhost:8000/docs
-python -m vpp.pipeline --date 2026-01-03       # CLI (모듈 연결 후 동작)
-python -m vpp.generation_forecast.export_evaluation_predictions  # 2024·2025 평가 파일 생성
-pytest                                       # PR 전에 한 번
-```
+프런트엔드를 별도로 개발할 때는 `frontend/`에서 의존성을 설치한 뒤 Vite 개발 서버를 실행합니다. 공용 시연은 환경 차이를 줄이기 위해 Docker Compose 사용을 권장합니다.
 
-평가 파일 생성 명령은 2024년 예측을 만들 때 2023년 라벨만 사용해 선택된 모델 구조를 다시 학습한다.
-다만 구조와 하이퍼파라미터 선택에는 2024년 개발 결과가 사용됐으므로 독립 최종 시험으로 해석하지 않는다.
-2025년 평가 파일은 기존 운영용 예측값을 다시 계산하지 않고 그대로 유지한 채 실측 열만 결합하며,
-`artifacts/generation_evaluation_export_summary.json`에는 파일별 행 수와 SHA-256을 기록한다.
+## 기술 스택
 
-현재 공유된 2024 검증 파일은 유효 실측 라벨이 없는 행을 내보내지 않아 일부 계획일의 48시간 창이
-불완전하다. 태양광은 경계 계획일 2일, 풍력은 29일이 불완전하며 운영 파이프라인은 이를 보간하지 않고
-제외한다. 기존 Parquet은 재생성하지 않고 개발 검증 자료로만 사용한다.
+| 영역 | 기술 |
+| --- | --- |
+| 데이터 처리 | Python, pandas, NumPy, PyArrow |
+| 발전량·SMP 예측 | LightGBM, scikit-learn, SPO+ |
+| ESS 최적화 | SciPy MILP·LP |
+| API·보고서 | FastAPI, ReportLab |
+| 프런트엔드 | React, TypeScript, Plotly |
+| 실행 환경 | Docker Compose |
+| 검증·협업 | pytest, GitHub Actions, Pull Request |
 
-ESS 계산 CLI 3개(`vpp.operating_plan` 운영계획, `vpp.forecast_backtest` 예측 vs 완전예측 비교,
-`vpp.backtest` 실측 백테스트)는 공통 옵션 `--ess config/ess_v0.yaml`,
-`--degradation-config config/ess_v0_1.yaml`(열화비), `--rec config/rec_v0.yaml`(REC 수익 가정,
-없으면 미적용)을 받는다. 대시보드 사이드바의 ESS·열화비·REC 선택이 같은 인수로 들어간다.
-REC 는 판매 1 MWh 당 1회·단일 가중치·시나리오 단가의 **가정값**이며 ESS 없음 기준에도 같이 적용된다
-(`docs/formulation.md` §2).
-
-끄는 건 `Ctrl + C`.
-`data/sample/hourly.csv`는 화면 확인용 샘플.
-쓸 라이브러리(LightGBM, PuLP 등)는 정한 뒤 `pyproject.toml`의 `dependencies`에 추가.
-
-## 폴더
-
-제주 재생에너지 데이터는 공개 파일 수집 → 과거 파일 정제 → 팀 전달 CSV 생성 순서로 실행한다.
-[재생에너지 팀 전달 문서](docs/renewable_history.md)에 실행 명령·컬럼·결측 정책이 있다.
-초기 단일 연도 점검은 [Target 정제 문서](docs/renewable_targets.md)와
-[품질 보고서](docs/renewable_target_quality_20261010.md)에 보존한다.
-
-`src/vpp/forecast.py`는 초기 기획의 24시간 수요예측 자리(미구현)이고, 태양광·풍력
-발전량 예측은 `src/vpp/generation_forecast/`에서 48시간을 다룬다. 두 기능은 서로
-다른 입력·출력 계약을 사용하며, 발전량 예측이 `predict_demand`를 덮어쓰지 않는다.
+## 저장소 구조
 
 ```text
-src/vpp/
-  schemas.py                 모듈 간 공통 입출력 타입
-  data.py                    시간별 공통 데이터 전처리·로딩
-  forecast.py                기존 24시간 수요예측 자리
-  generation_forecast/       별도 48시간 태양광·풍력 발전량 예측
-    paths.py                 발전량 파이프라인의 공통 저장 경로
-    weather_quality.py       일별 GFS 6격자·48시간 품질검사
-    dataset.py               발전량 정제 및 GFS 결합 학습마트 생성
-    model.py                 기준 모델·LightGBM 학습 및 평가
-    tune_lightgbm.py         2023~2024 전용 시간순 LightGBM 튜닝
-    audit_labels.py          발전량 결측·이상 출력 진단
-    improvement.py           태양광·포트폴리오 개선 피처
-    tune_solar_improvements.py 태양광 개선 후보 비교
-    wind_hybrid.py           풍력 파워커브·잔차 LightGBM 구성요소
-    tune_wind_hybrid.py      풍력 변화량·하이브리드 모델 비교
-    tune_wind_improvements.py 풍력 궤적·격자 피처 비교
-    tune_oof_ensemble.py     2023 OOF 가중치 학습·2024 평가
-    improved_model.py        최종 OOF 앙상블 재학습·추론
-    infer_improved.py        최종 모델 번들의 2025 운영용 예측 생성
-    export_evaluation_predictions.py  누수 없는 2024 검증·고정된 2025 평가 파일 생성
-    ensemble.py              Weighted Ensemble·Stacking 학습 및 평가
-  smp_weather_features.py    GFS 6격자 → SMP 전달용 제주 기상 피처 집계
-  market/                    수요·SMP·출력제어 원본 수집 및 통합
-  smp_forecast.py            제주 하루전 SMP 48시간 예측 (docs/smp_forecast.md)
-  renewable_targets.py       재생에너지 Target 후보 정제
-  build_renewable_history.py 과거 재생에너지 자료 통합
-  portfolio_data.py          최적화용 포트폴리오 입력 구성
-  optimization.py            ESS 운영계획
-  validation.py              ESS 계획 제약 검증
-  evaluation.py              예측 오차·운영비용 평가
-  distribution_backtest.py  배전망 선로·ESS 후보별 1년 운영 백테스트
-  project_economics.py       2025년 운영 결과 기반 20년 사업성 계산
-  pipeline.py                모듈 연결 및 CLI
-
-scripts/weather/
-  collect_gfs_dayahead_sample.py  GFS 하루 샘플 수집·검증
-  collect_gfs_history.py          과거 GFS 48시간 예보 수집·재개
-
-data/
-  reference/                 Git에 포함하는 발전소·GFS 격자 기준정보
-  raw/
-    generation/              발전량 원본 CSV. 직접 수정 금지, Git 제외
-    gfs_history_core/        일별 과거 GFS Parquet·수집 로그, Git 제외
-    market/                  시장·수요 원본, Git 제외
-  processed/
-    market/                  시장 정리본 (vpp.market), Git 제외
-    forecast/                SMP 예측 결과 (vpp.smp_forecast), Git 제외
-    generation_forecast/     정제 발전량·학습마트·모델 지표, Git 제외
-    backtest/                ESS 백테스트 실행 결과, Git 제외
-    distribution_replay/     검산된 배전망 ESS 시간별 재생 아카이브, Git 제외
-  sample/                    화면·재현 확인용 소형 샘플
-
-artifacts/
-  models/                    학습 모델 파일, Git 제외
-  2024_validation/           2023 라벨로 학습한 2024 검증 예측+실측, Git 제외
-    solar_improved_2024_validation_with_actual.parquet
-    wind_improved_2024_validation_with_actual.parquet
-  2025/
-    operational/             운영계획용 2025 예측(실측 없음), Git 제외
-      solar_improved_predictions.parquet
-      wind_improved_predictions.parquet
-    evaluation/              고정된 2025 예측+실측 평가 파일, Git 제외
-      solar_improved_2025_with_actual.parquet
-      wind_improved_2025_with_actual.parquet
-  generation_evaluation_export_summary.json  평가 산출물 무결성·지표 요약, Git 제외
-
-config/
-  ess_v0.yaml                ESS 기본 사양·비용 설정
-
-docs/
-  data_contract.md           데이터 소스·시간·단위·전달 형식
-  formulation.md             ESS 제약·비용 정의
-  execution_settlement.md    확정 판매계획 실행 운전·실험용 정산 가정
-  generation_asset_validation.md  발전소 21개소 데이터 점검 결과
-  generation_forecast_design(11-03).md  발전량 예측 설계
-  GITHUB_REPO_HANDOFF.md      발전량 예측 코드 이전 인수인계
-  generation_forecast_results.md  발전량 모델 2024 결합 학습·2025 최종 테스트 결과
-  smp_weather_features.md     SMP 전달용 제주 기상 피처 계약·생성 방법
-  project_economics.md        배전망 ESS 20년 현금흐름·사업성 계산
-  react_dashboard.md          React·FastAPI 조회 화면과 Docker 실행 방법
-  results/
-    economics_operating/      운영 후보 경제성 요약·20년 현금흐름
-    economics_sizing/         용량 비교 후보 경제성 요약·20년 현금흐름
-
-api/main.py                  FastAPI 진입점
-api/dashboard.py             React 화면용 저장 결과 조회·경제성 PDF API
-api/economics_pdf.py         한글 상세 경제성 PDF 생성
-dashboard/app.py             Streamlit 자동 계산·검산 대시보드
-frontend/                    React·TypeScript 운영·사업성 조회 화면
-tests/                       모듈별 단위·통합 테스트
-.github/                     이슈·PR 템플릿 및 pytest CI
-pyproject.toml               패키지·의존성·pytest·ruff 설정
+src/vpp/          예측·최적화·실행·정산·경제성 분석
+api/              FastAPI 조회 API와 경제성 PDF 생성
+frontend/         React·TypeScript 대시보드
+dashboard/        운영자 도구와 저장 결과 재생
+config/           ESS·선로·정산·경제성 시나리오
+docs/             설계·검증·실행 문서와 결과
+tests/            단위·통합 테스트
+scripts/weather/  GFS 과거 예보 수집·품질검사
+data/             원본·가공 데이터와 재생 아카이브
+artifacts/        학습 모델과 예측·평가 산출물
 ```
 
-## 규칙
+원본 발전량·기상·시장자료와 학습 모델은 저장소에 포함하지 않습니다. 팀 Drive에서 공유하며 `data/raw/`, `data/processed/`, `artifacts/`에 같은 구조로 배치합니다. API 키는 `.env`에 저장하고 커밋하지 않습니다.
 
-- 브랜치 `feat/<모듈>-<내용>` → PR → `main`. `main` 직접 push 금지. PR 전 `pytest`.
-- 공통 타입·함수 인자·데이터 형식은 바꾸기 전에 쓰는 사람과 합의.
-- 원본 데이터·모델·API 키는 커밋 금지. 키는 `.env`에, 양식은 `.env.example`.
-- 원본 데이터는 팀 Drive로 공유. 같은 버전을 각자 `data/raw/`에.
+## 데이터 범위와 한계
 
-## 발전량·SMP → ESS 입력 검증
+- 발전량 모델은 제주 전체가 아니라 태양광 18개소와 풍력 3개 단지로 구성한 표본 포트폴리오를 예측합니다.
+- 배전망 ESS 운영 시뮬레이션은 공고의 접속 대기 태양광 5.7MW 연계 조건에 맞춰 태양광만 사용합니다.
+- 실제 한전의 선로별 시간가변 허용범위가 공개되지 않아 08~18시 고정 판매 상한과 발전량 기반 시간가변 상한 시나리오를 사용합니다.
+- 대표 결과는 지원율 50%, 운영기간 20년, 할인율 7%를 가정합니다.
+- 20년 경제성은 2025년 모의 운영 수입을 기준연도 수입으로 사용하며 실제 장기 시장가격을 예측한 결과가 아닙니다.
+- REC와 용량정산금은 공개자료에 근거한 분석 시나리오이며 실제 계약·정산 조건과 다를 수 있습니다.
+- 출력제어 완화와 현장 운영 효과는 실제 설비·선로자료를 확보한 뒤 추가 검증해야 합니다.
 
-공유된 실측 CSV와 예측 파일을 검사하려면 [데이터 인수인계 검증](docs/data_handoff_audit.md)을 따른다.
-검증용 예측의 불완전한 48시간 창을 제외하려면 `--incomplete-windows exclude`를 명시한다.
-모델·최적화·대시보드의 기존 동작은 변경하지 않으며, 검사 결과는 운영 수익 검증과 구분한다.
-[실제 공유 파일 검사 결과](docs/results/forecast_handoff_20261106.md): 완전한 공통 계획 188개.
+## 상세 문서
+
+| 주제 | 문서 |
+| --- | --- |
+| 데이터 계약 | [docs/data_contract.md](docs/data_contract.md) |
+| 발전량 예측 설계 | [docs/generation_forecast_design(11-03).md](<docs/generation_forecast_design(11-03).md>) |
+| 발전량 예측 결과 | [docs/generation_forecast_results.md](docs/generation_forecast_results.md) |
+| SMP 예측 | [docs/smp_forecast.md](docs/smp_forecast.md) |
+| SPO+ 실험 결과 | [docs/results/spo_forecast_20261117.md](docs/results/spo_forecast_20261117.md) |
+| ESS 수식·제약 | [docs/formulation.md](docs/formulation.md) |
+| 실행·정산 | [docs/execution_settlement.md](docs/execution_settlement.md) |
+| 20년 경제성 분석 | [docs/project_economics.md](docs/project_economics.md) |
+| React 대시보드 | [docs/react_dashboard.md](docs/react_dashboard.md) |
+| 운영자 대시보드 | [docs/operator_dashboard.md](docs/operator_dashboard.md) |
+| 데이터 인수인계 검증 | [docs/data_handoff_audit.md](docs/data_handoff_audit.md) |
+
+## 팀
+
+서강대학교 캡스톤디자인 **A+팀**
+
+- 김규리 · 김리나 · 박시영 · 오유준 · 이재원
+- 지도교수: 장두성
+- 멘토: 박순영
+
+## 참고 연구
+
+- Elmachtoub, A. N., & Grigas, P. (2022). *Smart “Predict, then Optimize”*. Management Science, 68(1), 9–26. <https://doi.org/10.1287/mnsc.2020.3922>
+- Zheng et al. (2026). *Smart predict-then-optimize-based model predictive control for Virtual Power Plants with battery storage*. Journal of Energy Storage. <https://doi.org/10.1016/j.est.2025.119606>
